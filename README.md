@@ -1,5 +1,9 @@
 # HP ENVY x360 15-dr0001ur · GeForce MX250 boot recovery on Linux Mint
 
+--- human zone start ---
+WARNING! This page is COMPLETELY AI-generated, all the code, the formatting, etc! I am not proud of using an AI, but me myself wasn't able to fix this gpu issue for like two months, and for ChatGPT 6.3 Astra it took only one night to do the job. I am a complete linux and coding rookie and can't guarantee the safety of the provided scripts. PLEASE, proceed at your discretion!!!
+--- human zone end ---
+
 On this laptop, Linux detected the MX250 at boot, then lost access to it before the NVIDIA driver could attach. Cycling the GPU's PCIe port and rescanning its bus before login restored `nvidia-smi` and hardware rendering.
 
 > [!WARNING]
