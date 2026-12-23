@@ -1,0 +1,92 @@
+#!/bin/bash
+# Manual recovery for the HP 85E7 MX250 on RP05. No boot changes.
+set -eo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+stop() { echo "Stopped: $*" >&2; exit 1; }
+[[ $EUID == 0 ]] || stop "Run with sudo"
+exec 9>/run/mx250-recover.lock
+flock -n 9 || stop "Recovery already running"
+
+cd -P /sys/bus/pci/devices/0000:00:1c.4
+g=0000:02:00.0
+scan=pci_bus/0000:02/rescan
+nv=/sys/bus/pci/drivers/nvidia
+check_gpu() {
+    local kids=(????:??:??.?)
+    [[ ${kids[*]} == "$g" && $(<vendor) == 0x8086 && $(<device) == 0x9dbc &&
+       $(<"$g/vendor") == 0x10de && $(<"$g/device") == 0x1d13 &&
+       $(<"$g/subsystem_vendor") == 0x103c && $(<"$g/subsystem_device") == 0x85e7 ]]
+}
+id_pair() { od -An -N4 -tx2 "$g/config" | xargs; }
+
+if [[ "$g/driver" -ef $nv ]]; then
+    echo "NVIDIA driver attached at $g"
+    exit 0
+fi
+check_gpu || stop "Unexpected device or layout on RP05"
+override=$(<"$g/driver_override")
+if [[ "$g/driver" -ef $nv ]]; then echo "NVIDIA already attached"; exit 0; fi
+[[ ! -L "$g/driver" ]] || stop "Another driver is attached"
+[[ -z $override || $override == "(null)" ]] || stop "Existing override: $override"
+[[ $(<power/control) == auto && -w "$g/remove" && -w $scan ]] || stop "Port unavailable"
+modinfo nvidia >/dev/null || stop "No NVIDIA module for this kernel"
+before=$(id_pair)
+echo "Before: $before, $(<"$g/power_state")"
+case "$before" in
+    "ffff ffff") ;;
+    "10de 1d13")
+        journalctl -k -b -o cat --no-pager |
+            grep -Ei 'nvidia.*02:00[.]0.*(inaccessible|failed)' >/dev/null ||
+            stop "Readable GPU without a logged NVIDIA probe failure"
+        ;;
+    *) stop "Unexpected PCI ID" ;;
+esac
+
+stage=original
+restore() {
+    set +e
+    if [[ $stage == original && -e "$g/driver_override" ]]; then
+        echo > "$g/driver_override"
+    elif [[ $stage == removed && ! -d $g ]]; then
+        echo on > power/control
+        sleep 1
+        echo 1 > "$scan"
+    fi
+    echo auto > power/control
+}
+trap restore EXIT
+trap 'exit 130' HUP INT TERM
+echo none > "$g/driver_override"
+echo on > power/control
+sleep 1
+check_gpu && [[ ! -L "$g/driver" ]] || stop "Device changed or driver attached"
+echo 1 > "$g/remove"
+stage=removed
+echo auto > power/control
+sleep 5
+echo "RP05 idle: $(<power_state) $(<power/runtime_status)"
+echo on > power/control
+sleep 1
+echo "RP05 awake: $(<power_state) $(<power/runtime_status)"
+start=$(date '+%F %T')
+echo 1 > "$scan"
+stage=scanned
+sleep 2
+if [[ "$g/driver" -ef $nv ]]; then
+    echo "NVIDIA driver attached at $g"
+    exit 0
+fi
+check_gpu || stop "MX250 did not reappear as expected"
+after=$(id_pair)
+echo "After: $after, $(<"$g/power_state")"
+if [[ $after == "10de 1d13" && ! -L "$g/driver" ]]; then
+    modprobe nvidia || true
+    if [[ ! -L "$g/driver" && -w $nv/bind ]]; then
+        echo "$g" > "$nv/bind" || true
+    fi
+fi
+sleep 2
+if [[ "$g/driver" -ef $nv ]]; then echo "NVIDIA attached"; exit 0; fi
+journalctl -k -b --since "$start" --no-pager -o cat |
+    grep -Ei '02:00[.]0|00:1c[.]4|NVRM|nvidia|nouveau' | tail -20 || true
+stop "NVIDIA did not attach"
